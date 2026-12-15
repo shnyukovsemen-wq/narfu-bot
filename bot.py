@@ -28,17 +28,50 @@ MY_SUBGROUPS = {
 EVENING_HOUR = 18     # после скольки (по Москве) присылать пары на завтра
 WATCH_DAYS = 14       # об изменениях на сколько дней вперёд сообщать
 
-# Заголовок пар на день по числу очных пар (дистанционные не считаются).
-# {day} заменяется на «Завтра» или «Сегодня».
-TITLE_BUSY = "🔥 {day} ебашим 💪"       # 3 пары и больше
-TITLE_LIGHT = "😌 {day} на лайте ☕"     # 1–2 пары
-TITLE_FREE = "😎 {day} полный чилл 🌴"   # очных пар нет
+
+# ---------- ОФОРМЛЕНИЕ ----------
+# Настроение дня по числу очных пар (дистанционные не считаются):
+# (большой эмодзи, заголовок). Эмодзи приходит отдельным сообщением,
+# такое Telegram показывает крупно и анимирует. {day} = «Завтра» или «Сегодня».
+MOOD_BUSY = ("💀", "🔥 {day} ебашим 💪")    # 3 пары и больше
+MOOD_LIGHT = ("😌", "☕ {day} на лайте")     # 1–2 пары
+MOOD_FREE = ("😎", "🌴 {day} полный чилл")   # очных пар нет
+
+# Вид занятия: (значок, как писать). Можно использовать <b>, <i>, <u>.
+KINDS = {
+    "Лекция": ("🎓", "лекция"),
+    "Практическое занятие": ("✍️", "практика"),
+    "Лабораторная работа": ("🧪", "лаба"),
+    "Семинар": ("💬", "семинар"),
+    "Консультация": ("🙋", "консультация"),
+    "Зачет": ("📝", "<b>зачёт</b>"),
+    "Дифференцированный зачет": ("📝", "<b>дифзачёт</b>"),
+    "Экзамен": ("🚨", "<b>ЭКЗАМЕН</b>"),
+}
+
+# Значки предметов (у остальных будет 📚)
+SUBJECT_ICONS = {
+    "Высшая математика": "📐",
+    "Химия": "⚗️",
+    "Химия нефти и газа": "🛢️",
+    "Геология нефти и газа": "🪨",
+    "История России": "🏛️",
+    "Основы российской государственности": "🇷🇺",
+    "Иностранный язык": "🌍",
+    "Цифровая культура": "💻",
+    "Прикладная физическая культура и спорт": "🏃",
+    "Инженерная графика": "📏",
+    "Правовая и финансовая грамотность": "⚖️",
+}
 # -------------------------------
 
 URL = f"https://ruz.narfu.ru/?icalendar&oid={GROUP_ID}&cod={GROUP}"
 STATE_FILE = Path(__file__).with_name("state.json")
 MSK = timezone(timedelta(hours=3))
 DAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
+MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля",
+          "августа", "сентября", "октября", "ноября", "декабря"]
+PAIR_NUMBERS = {"08:20": 1, "10:10": 2, "12:00": 3, "14:30": 4, "16:15": 5, "18:00": 6, "19:45": 7}
 
 
 def download():
@@ -101,25 +134,74 @@ def is_remote(lesson):
     return lesson["place"] == "дистанционно"
 
 
-def headline(lessons, day_word):
-    """Заголовок дня: считаем очные пары, одна пара по времени = одна пара."""
+def plural(n, one, few, many):
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return few
+    return many
+
+
+def mood(lessons):
+    """Настроение дня: считаем очные пары, одна пара по времени = одна пара."""
     pairs = len({x["start"] for x in lessons if not is_remote(x)})
-    template = TITLE_BUSY if pairs >= 3 else TITLE_LIGHT if pairs else TITLE_FREE
-    return template.format(day=day_word)
-
-
-def show(lesson):
-    e = html.escape
-    lines = [f"🕐 <b>{e(lesson['time'])}</b>  {e(lesson['subject'])}", f"      {e(lesson['kind'])}"]
-    if lesson["place"]:
-        lines.append(f"      {'💻' if is_remote(lesson) else '📍'} {e(lesson['place'])}")
-    if lesson["teacher"]:
-        lines.append(f"      👤 {e(lesson['teacher'])}")
-    return "\n".join(lines)
+    return MOOD_BUSY if pairs >= 3 else MOOD_LIGHT if pairs else MOOD_FREE
 
 
 def day_name(day):
-    return f"{DAYS[day.weekday()]}, {day:%d.%m}"
+    return f"{DAYS[day.weekday()]}, {day.day} {MONTHS[day.month - 1]}"
+
+
+def day_summary(day, lessons):
+    """Например: «среда, 16 декабря · 5 пар · 08:20 – 17:50»."""
+    parts = [day_name(day)]
+    slots = {x["start"] for x in lessons}
+    if not slots:
+        return " · ".join(parts + ["пар нет"])
+    count = f"{len(slots)} {plural(len(slots), 'пара', 'пары', 'пар')}"
+    remote = len({x["start"] for x in lessons if is_remote(x)})
+    if remote:
+        count += f", из них {remote} онлайн"
+    start = lessons[0]["time"].split("-")[0]
+    end = max(x["time"].split("-")[-1] for x in lessons)
+    return " · ".join(parts + [count, f"{start} – {end}"])
+
+
+def kind_label(kind):
+    return KINDS.get(kind) or ("📌", html.escape(kind.lower()))
+
+
+def card(lesson, old=None, crossed=False):
+    """Пара в виде цитаты. old: прежняя версия пары, её значения будут
+    зачёркнуты рядом с новыми. crossed: зачеркнуть предмет (пару убрали)."""
+    e = html.escape
+
+    def changed(key):
+        return old is not None and old[key] and old[key] != lesson[key]
+
+    number = PAIR_NUMBERS.get(lesson["time"].split("-")[0])
+    badge = f"{number}️⃣" if number else "🕐"
+    time = f"<b>{e(lesson['time'].replace('-', ' – '))}</b>"
+    if changed("time"):
+        time = f"<s>{e(old['time'].replace('-', ' – '))}</s> → {time}"
+    icon, label = kind_label(lesson["kind"])
+    if changed("kind"):
+        label = f"<s>{kind_label(old['kind'])[1]}</s> → {label}"
+    subject = f"<b>{e(lesson['subject'])}</b>"
+    if crossed:
+        subject = f"<s>{subject}</s>"
+
+    lines = [f"{badge} {time} · {icon} {label}",
+             f"{SUBJECT_ICONS.get(lesson['subject'], '📚')} {subject}"]
+    for key, mark in (("place", "🏠" if is_remote(lesson) else "📍"), ("teacher", "👤")):
+        if lesson[key] or changed(key):
+            value = e(lesson[key]) or "—"
+            if key == "teacher":
+                value = f"<i>{value}</i>"
+            if changed(key):
+                value = f"<s>{e(old[key])}</s> → {value}"
+            lines.append(f"{mark} {value}")
+    return "<blockquote>" + "\n".join(lines) + "</blockquote>"
 
 
 def find_changes(old, new, now):
@@ -136,14 +218,10 @@ def find_changes(old, new, now):
         a, b = before.get(key), after.get(key)
         if a == b:
             continue
-        title = "➕ Добавили" if not a else "❌ Убрали" if not b else "✏️ Изменили"
+        title = "➕ <b>Добавили</b>" if not a else "❌ <b>Убрали</b>" if not b else "✏️ <b>Изменили</b>"
         lesson = b or a
-        text = f"{title} ({day_name(when(lesson))})\n{show(lesson)}"
-        if a and b:
-            was = [a[k] for k in ("time", "kind", "place", "teacher") if a[k] != b[k] and a[k]]
-            if was:
-                text += f"\n      <i>было: {html.escape('; '.join(was))}</i>"
-        result.append(text)
+        shown = card(lesson, old=a if a and b else None, crossed=not b)
+        result.append(f"{title} · {day_name(when(lesson))}\n{shown}")
     return result
 
 
@@ -186,9 +264,12 @@ def main(now=None):
     if state.get("sent_for", "") < day.isoformat():
         lessons = [x for x in new if is_mine(x) and when(x).date() == day]
         day_before = [x for x in new if is_mine(x) and when(x).date() == day - timedelta(days=1)]
-        title = f"<b>{headline(lessons, 'Завтра' if evening else 'Сегодня')}</b>\n{day_name(day)}"
         if lessons or day_before or not state:  # в каникулы не пишем каждый день «полный чилл»
-            send([title] + [show(x) for x in lessons])
+            big_emoji, title = mood(lessons)
+            title = title.format(day="Завтра" if evening else "Сегодня")
+            send([big_emoji])
+            send([f"<b>{title}</b>\n<i>{day_summary(day, lessons)}</i>"]
+                 + [card(x) for x in lessons])
         state["sent_for"] = day.isoformat()
 
     state["lessons"] = new
