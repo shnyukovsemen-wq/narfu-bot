@@ -27,6 +27,12 @@ MY_SUBGROUPS = {
 
 EVENING_HOUR = 18     # после скольки (по Москве) присылать пары на завтра
 WATCH_DAYS = 14       # об изменениях на сколько дней вперёд сообщать
+
+# Заголовок пар на день по числу очных пар (дистанционные не считаются).
+# {day} заменяется на «Завтра» или «Сегодня».
+TITLE_BUSY = "🔥 {day} ебашим 💪"       # 3 пары и больше
+TITLE_LIGHT = "😌 {day} на лайте ☕"     # 1–2 пары
+TITLE_FREE = "😎 {day} полный чилл 🌴"   # очных пар нет
 # -------------------------------
 
 URL = f"https://ruz.narfu.ru/?icalendar&oid={GROUP_ID}&cod={GROUP}"
@@ -49,7 +55,7 @@ def unescape(value):
 
 
 def nice_place(place):
-    if place.startswith("в.з."):
+    if place.startswith("в.з.") or "дистанц" in place.lower():
         return "дистанционно"
     match = re.match(r"А-(НСД|Л)([^/]+)/(.+)", place)
     if not match:
@@ -91,11 +97,22 @@ def when(lesson):
     return datetime.fromisoformat(lesson["start"])
 
 
+def is_remote(lesson):
+    return lesson["place"] == "дистанционно"
+
+
+def headline(lessons, day_word):
+    """Заголовок дня: считаем очные пары, одна пара по времени = одна пара."""
+    pairs = len({x["start"] for x in lessons if not is_remote(x)})
+    template = TITLE_BUSY if pairs >= 3 else TITLE_LIGHT if pairs else TITLE_FREE
+    return template.format(day=day_word)
+
+
 def show(lesson):
     e = html.escape
     lines = [f"🕐 <b>{e(lesson['time'])}</b>  {e(lesson['subject'])}", f"      {e(lesson['kind'])}"]
     if lesson["place"]:
-        lines.append(f"      📍 {e(lesson['place'])}")
+        lines.append(f"      {'💻' if is_remote(lesson) else '📍'} {e(lesson['place'])}")
     if lesson["teacher"]:
         lines.append(f"      👤 {e(lesson['teacher'])}")
     return "\n".join(lines)
@@ -169,11 +186,9 @@ def main(now=None):
     if state.get("sent_for", "") < day.isoformat():
         lessons = [x for x in new if is_mine(x) and when(x).date() == day]
         day_before = [x for x in new if is_mine(x) and when(x).date() == day - timedelta(days=1)]
-        title = f"📚 <b>{'Завтра' if evening else 'Сегодня'}, {day_name(day)}</b>"
-        if lessons:
+        title = f"<b>{headline(lessons, 'Завтра' if evening else 'Сегодня')}</b>\n{day_name(day)}"
+        if lessons or day_before or not state:  # в каникулы не пишем каждый день «полный чилл»
             send([title] + [show(x) for x in lessons])
-        elif day_before or not state:  # в каникулы не пишем каждый день «пар нет»
-            send([title + "\nПар нет 🎉"])
         state["sent_for"] = day.isoformat()
 
     state["lessons"] = new
