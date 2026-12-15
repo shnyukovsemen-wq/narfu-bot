@@ -3,7 +3,8 @@
 Каждый запуск: скачивает расписание группы, сообщает об изменениях
 и один раз в день (вечером) присылает пары на завтра. После полуночи
 бот правит это сообщение («Завтра» меняется на «Сегодня»), а когда день
-прошёл, удаляет его.
+прошёл, удаляет его. Уведомления об изменениях тоже удаляются, когда их
+дни прошли (но не позже NOTICE_MAX_HOURS часов).
 Сторонние библиотеки не нужны.
 """
 import html
@@ -41,6 +42,7 @@ MOOD_FREE = ("😎", "🌴 {day} полный чилл")   # очных пар �
 # Эти два важнее числа пар (онлайн тоже считается):
 MOOD_EXAM = ("🙏", "🚨 Пиздец...")      # есть экзамен
 MOOD_CREDIT = ("🤞", "📝 Пиздец...")    # есть зачёт или дифзачёт
+TITLE_CAPS = True   # заголовок дня капсом: «ЗАВТРА ЕБАШИМ»
 
 # Вид занятия: (значок, как писать). Можно использовать <b>, <i>, <u>.
 KINDS = {
@@ -76,6 +78,9 @@ MSK = timezone(timedelta(hours=3))
 DAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
 MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля",
           "августа", "сентября", "октября", "ноября", "декабря"]
+# Telegram даёт боту удалять свои сообщения только 48 часов после отправки,
+# поэтому уведомления об изменениях удаляем не позже чем через столько часов
+NOTICE_MAX_HOURS = 42
 PAIR_NUMBERS = {"08:20": 1, "10:10": 2, "12:00": 3, "14:30": 4, "16:15": 5, "18:00": 6, "19:45": 7}
 
 
@@ -216,7 +221,7 @@ def card(lesson, old=None, crossed=False):
 
 
 def find_changes(old, new, now):
-    """Сравнивает два расписания и возвращает список готовых текстов."""
+    """Сравнивает два расписания и возвращает [(дата пары, готовый текст), ...]."""
     limit = now + timedelta(days=WATCH_DAYS)
 
     def index(lessons):
@@ -232,7 +237,7 @@ def find_changes(old, new, now):
         title = "➕ <b>Добавили</b>" if not a else "❌ <b>Убрали</b>" if not b else "✏️ <b>Изменили</b>"
         lesson = b or a
         shown = card(lesson, old=a if a and b else None, crossed=not b)
-        result.append(f"{title} · {day_name(when(lesson))}\n{shown}")
+        result.append((when(lesson).date().isoformat(), f"{title} · {day_name(when(lesson))}\n{shown}"))
     return result
 
 
@@ -285,7 +290,10 @@ def my_lessons(lessons, day):
 def day_message(day, lessons, day_word):
     """Большой эмодзи и текст сообщения с парами на день."""
     big_emoji, title = mood(lessons)
-    header = f"<b>{title.format(day=day_word)}</b>\n<i>{day_summary(day, lessons)}</i>"
+    title = title.format(day=day_word)
+    if TITLE_CAPS:
+        title = title.upper()
+    header = f"<b>{title}</b>\n<i>{day_summary(day, lessons)}</i>"
     return big_emoji, "\n\n".join([header] + [card(x) for x in lessons])
 
 
@@ -298,10 +306,12 @@ def main(now=None):
     if old and not new and any(when(x) > now for x in old):
         raise RuntimeError("Сайт вернул пустое расписание, похоже на сбой. Пропускаю.")
 
-    # 1. Изменения
+    # 1. Изменения. Уведомление удалим, когда пройдёт последний из его дней
     changes = find_changes(old, new, now) if old else []
     if changes:
-        send(["⚠️ <b>Изменения в расписании</b>"] + changes)
+        ids = send(["⚠️ <b>Изменения в расписании</b>"] + [text for _, text in changes])
+        state.setdefault("notices", []).append(
+            {"date": max(date for date, _ in changes), "sent": now.isoformat(), "ids": ids})
 
     # 2. Уже отправленные сообщения с парами: после полуночи «Завтра»
     #    превращается в «Сегодня» (заодно подтягиваются ночные изменения),
@@ -321,6 +331,18 @@ def main(now=None):
             sent.update(word="Сегодня", emoji=big_emoji)
         kept.append(sent)
     state["day_messages"] = kept
+
+    # Уведомления об изменениях: удаляем, когда их дни прошли,
+    # но не позже NOTICE_MAX_HOURS после отправки (потом Telegram не даст)
+    deadline = now - timedelta(hours=NOTICE_MAX_HOURS)
+    notices = []
+    for notice in state.get("notices", []):
+        if notice["date"] < today or datetime.fromisoformat(notice["sent"]) <= deadline:
+            for message_id in notice["ids"]:
+                delete(message_id)
+        else:
+            notices.append(notice)
+    state["notices"] = notices
 
     # 3. Пары на день: вечером на завтра, а если вечер пропущен, то утром на сегодня
     evening = now.hour >= EVENING_HOUR
