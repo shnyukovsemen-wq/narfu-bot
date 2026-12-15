@@ -1,7 +1,8 @@
 """Бот расписания САФУ.
 
 Каждый запуск: скачивает расписание группы, сообщает об изменениях
-и один раз в день (вечером) присылает пары на завтра.
+и один раз в день (вечером) присылает пары на завтра. После полуночи
+бот правит это сообщение: «Завтра» меняется на «Сегодня».
 Сторонние библиотеки не нужны.
 """
 import html
@@ -234,8 +235,20 @@ def find_changes(old, new, now):
     return result
 
 
+def telegram(method, **params):
+    """Вызывает метод Bot API и возвращает его result."""
+    data = urllib.parse.urlencode({"chat_id": os.environ["CHAT_ID"].strip(), **params}).encode()
+    url = f"https://api.telegram.org/bot{os.environ['BOT_TOKEN'].strip()}/{method}"
+    try:
+        with urllib.request.urlopen(url, data, timeout=60) as response:
+            return json.loads(response.read())["result"]
+    except urllib.error.HTTPError as error:
+        raise RuntimeError(f"Telegram ответил ошибкой: {error.read().decode()}") from None
+
+
 def send(blocks):
-    """Отправляет блоки текста, разбивая слишком длинные сообщения."""
+    """Отправляет блоки текста, разбивая слишком длинные сообщения.
+    Возвращает id отправленных сообщений."""
     messages, current = [], ""
     for block in blocks:
         if current and len(current) + len(block) > 3800:
@@ -243,15 +256,28 @@ def send(blocks):
             current = ""
         current += ("\n\n" if current else "") + block
     messages.append(current)
-    for text in messages:
-        data = urllib.parse.urlencode({
-            "chat_id": os.environ["CHAT_ID"].strip(), "text": text, "parse_mode": "HTML",
-        }).encode()
-        url = f"https://api.telegram.org/bot{os.environ['BOT_TOKEN'].strip()}/sendMessage"
-        try:
-            urllib.request.urlopen(url, data, timeout=60).close()
-        except urllib.error.HTTPError as error:
-            raise RuntimeError(f"Telegram ответил ошибкой: {error.read().decode()}") from None
+    return [telegram("sendMessage", text=text, parse_mode="HTML")["message_id"] for text in messages]
+
+
+def edit(message_id, text):
+    """Меняет текст отправленного сообщения. Ошибка не останавливает бота
+    (например, если сообщение уже удалили), а только пишется в лог."""
+    try:
+        telegram("editMessageText", message_id=message_id, text=text, parse_mode="HTML")
+    except Exception as error:
+        if "message is not modified" not in str(error):
+            print(f"Не удалось изменить сообщение {message_id}: {error}")
+
+
+def my_lessons(lessons, day):
+    return [x for x in lessons if is_mine(x) and when(x).date() == day]
+
+
+def day_message(day, lessons, day_word):
+    """Большой эмодзи и текст сообщения с парами на день."""
+    big_emoji, title = mood(lessons)
+    header = f"<b>{title.format(day=day_word)}</b>\n<i>{day_summary(day, lessons)}</i>"
+    return big_emoji, "\n\n".join([header] + [card(x) for x in lessons])
 
 
 def main(now=None):
@@ -267,18 +293,29 @@ def main(now=None):
     if changes:
         send(["⚠️ <b>Изменения в расписании</b>"] + changes)
 
-    # 2. Пары на день: вечером на завтра, а если вечер пропущен, то утром на сегодня
+    # 2. После полуночи вчерашнее «Завтра» превращается в «Сегодня»
+    #    (заодно в сообщение попадают изменения, если они были за ночь)
+    sent = state.get("day_message")
+    if sent and sent["date"] == now.date().isoformat() and sent["word"] == "Завтра":
+        big_emoji, text = day_message(now.date(), my_lessons(new, now.date()), "Сегодня")
+        edit(sent["id"], text)
+        if big_emoji != sent["emoji"]:
+            edit(sent["emoji_id"], big_emoji)
+        sent.update(word="Сегодня", emoji=big_emoji)
+
+    # 3. Пары на день: вечером на завтра, а если вечер пропущен, то утром на сегодня
     evening = now.hour >= EVENING_HOUR
     day = now.date() + timedelta(days=1 if evening else 0)
     if state.get("sent_for", "") < day.isoformat():
-        lessons = [x for x in new if is_mine(x) and when(x).date() == day]
-        day_before = [x for x in new if is_mine(x) and when(x).date() == day - timedelta(days=1)]
+        lessons = my_lessons(new, day)
+        day_before = my_lessons(new, day - timedelta(days=1))
         if lessons or day_before or not state:  # в каникулы не пишем каждый день «полный чилл»
-            big_emoji, title = mood(lessons)
-            title = title.format(day="Завтра" if evening else "Сегодня")
-            send([big_emoji])
-            send([f"<b>{title}</b>\n<i>{day_summary(day, lessons)}</i>"]
-                 + [card(x) for x in lessons])
+            word = "Завтра" if evening else "Сегодня"
+            big_emoji, text = day_message(day, lessons, word)
+            emoji_id = send([big_emoji])[0]
+            message_id = send([text])[0]
+            state["day_message"] = {"date": day.isoformat(), "word": word, "id": message_id,
+                                    "emoji": big_emoji, "emoji_id": emoji_id}
         state["sent_for"] = day.isoformat()
 
     state["lessons"] = new
