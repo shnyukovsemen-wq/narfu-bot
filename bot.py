@@ -36,6 +36,9 @@ WATCH_DAYS = 14       # об изменениях на сколько дней �
 MOOD_BUSY = ("💀", "🔥 {day} ебашим 💪")    # 3 пары и больше
 MOOD_LIGHT = ("😌", "☕ {day} на лайте")     # 1–2 пары
 MOOD_FREE = ("😎", "🌴 {day} полный чилл")   # очных пар нет
+# Эти два важнее числа пар (онлайн тоже считается):
+MOOD_EXAM = ("🙏", "🚨 {day} экзамен, держимся")     # есть экзамен
+MOOD_CREDIT = ("🤞", "📝 {day} зачёт, прорвёмся")    # есть зачёт или дифзачёт
 
 # Вид занятия: (значок, как писать). Можно использовать <b>, <i>, <u>.
 KINDS = {
@@ -143,7 +146,13 @@ def plural(n, one, few, many):
 
 
 def mood(lessons):
-    """Настроение дня: считаем очные пары, одна пара по времени = одна пара."""
+    """Настроение дня: сначала экзамен и зачёт, потом число очных пар
+    (одна пара по времени = одна пара)."""
+    kinds = {x["kind"] for x in lessons}
+    if "Экзамен" in kinds:
+        return MOOD_EXAM
+    if kinds & {"Зачет", "Дифференцированный зачет"}:
+        return MOOD_CREDIT
     pairs = len({x["start"] for x in lessons if not is_remote(x)})
     return MOOD_BUSY if pairs >= 3 else MOOD_LIGHT if pairs else MOOD_FREE
 
