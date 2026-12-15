@@ -1,0 +1,31 @@
+name: Расписание
+
+on:
+  schedule:
+    - cron: "17 * * * *"   # раз в час
+  workflow_dispatch:        # кнопка ручного запуска
+
+permissions:
+  contents: write           # чтобы бот мог сохранять state.json
+
+concurrency: bot
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Запустить бота
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+        run: python3 bot.py
+
+      - name: Запомнить расписание
+        run: |
+          git config user.name "schedule-bot"
+          git config user.email "schedule-bot@users.noreply.github.com"
+          git add state.json
+          git diff --cached --quiet || (git commit -m "Обновил расписание" && git push)
