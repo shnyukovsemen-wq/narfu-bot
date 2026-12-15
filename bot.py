@@ -55,6 +55,9 @@ MOOD_FREE = ("😎", "🌴 {day} полный чилл")   # очных пар �
 MOOD_EXAM = ("🙏", "🚨 Пиздец...")      # есть экзамен
 MOOD_CREDIT = ("🤞", "📝 Пиздец...")    # есть зачёт или дифзачёт
 TITLE_CAPS = True   # заголовок дня капсом: «ЗАВТРА ЕБАШИМ»
+# У аудиторий с номером из 4 цифр не писать адрес: корпус и так понятен
+# по первой цифре («ауд. 2322» вместо «ауд. 2322, наб. Северной Двины, 22»)
+SHORT_ROOMS = True
 
 # Вид занятия: (значок, как писать). Можно использовать <b>, <i>, <u>.
 KINDS = {
@@ -166,6 +169,14 @@ def nice_place(place):
         return place
     street = {"НСД": "наб. Северной Двины", "Л": "пр. Ломоносова"}[match[1]]
     return f"ауд. {match[3]}, {street}, {match[2].replace('к', ' корп. ')}"
+
+
+def short_place(place):
+    """Как писать место в сообщении (см. SHORT_ROOMS). В state.json место
+    хранится полностью, поэтому настройку можно менять без ложных
+    сообщений об изменениях."""
+    match = re.match(r"ауд\. (\d{4}),", place)
+    return f"ауд. {match[1]}" if SHORT_ROOMS and match else place
 
 
 def parse(text):
@@ -290,6 +301,9 @@ def card(lesson, old=None, crossed=False):
     def changed(key):
         return old is not None and old[key] and old[key] != lesson[key]
 
+    def shown(item, key):
+        return short_place(item[key]) if key == "place" else item[key]
+
     number = PAIR_NUMBERS.get(lesson["time"].split("-")[0])
     badge = f"{number}️⃣" if number else "🕐"
     time = f"<b>{e(lesson['time'].replace('-', ' – '))}</b>"
@@ -306,11 +320,11 @@ def card(lesson, old=None, crossed=False):
              f"{SUBJECT_ICONS.get(lesson['subject'], '📚')} {subject}"]
     for key, mark in (("place", "🏠" if is_remote(lesson) else "📍"), ("teacher", "👤")):
         if lesson[key] or changed(key):
-            value = e(lesson[key]) or "—"
+            value = e(shown(lesson, key)) or "—"
             if key == "teacher":
                 value = f"<i>{value}</i>"
             if changed(key):
-                value = f"<s>{e(old[key])}</s> → {value}"
+                value = f"<s>{e(shown(old, key))}</s> → {value}"
             lines.append(f"{mark} {value}")
     return "<blockquote>" + "\n".join(lines) + "</blockquote>"
 
