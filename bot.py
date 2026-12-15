@@ -2,7 +2,8 @@
 
 Каждый запуск: скачивает расписание группы, сообщает об изменениях
 и один раз в день (вечером) присылает пары на завтра. После полуночи
-бот правит это сообщение: «Завтра» меняется на «Сегодня».
+бот правит это сообщение («Завтра» меняется на «Сегодня»), а когда день
+прошёл, удаляет его.
 Сторонние библиотеки не нужны.
 """
 import html
@@ -259,14 +260,22 @@ def send(blocks):
     return [telegram("sendMessage", text=text, parse_mode="HTML")["message_id"] for text in messages]
 
 
-def edit(message_id, text):
-    """Меняет текст отправленного сообщения. Ошибка не останавливает бота
-    (например, если сообщение уже удалили), а только пишется в лог."""
+def try_telegram(method, **params):
+    """Как telegram(), но ошибка не останавливает бота, а только пишется в лог:
+    например, сообщение уже удалили вручную."""
     try:
-        telegram("editMessageText", message_id=message_id, text=text, parse_mode="HTML")
+        telegram(method, **params)
     except Exception as error:
         if "message is not modified" not in str(error):
-            print(f"Не удалось изменить сообщение {message_id}: {error}")
+            print(f"{method} {params.get('message_id')} не удалось: {error}")
+
+
+def edit(message_id, text):
+    try_telegram("editMessageText", message_id=message_id, text=text, parse_mode="HTML")
+
+
+def delete(message_id):
+    try_telegram("deleteMessage", message_id=message_id)
 
 
 def my_lessons(lessons, day):
@@ -283,6 +292,7 @@ def day_message(day, lessons, day_word):
 def main(now=None):
     now = now or datetime.now(MSK)
     state = json.loads(STATE_FILE.read_text("utf-8")) if STATE_FILE.exists() else {}
+    first_run = not state
     old = state.get("lessons", [])
     new = parse(download())
     if old and not new and any(when(x) > now for x in old):
@@ -293,15 +303,24 @@ def main(now=None):
     if changes:
         send(["⚠️ <b>Изменения в расписании</b>"] + changes)
 
-    # 2. После полуночи вчерашнее «Завтра» превращается в «Сегодня»
-    #    (заодно в сообщение попадают изменения, если они были за ночь)
-    sent = state.get("day_message")
-    if sent and sent["date"] == now.date().isoformat() and sent["word"] == "Завтра":
-        big_emoji, text = day_message(now.date(), my_lessons(new, now.date()), "Сегодня")
-        edit(sent["id"], text)
-        if big_emoji != sent["emoji"]:
-            edit(sent["emoji_id"], big_emoji)
-        sent.update(word="Сегодня", emoji=big_emoji)
+    # 2. Уже отправленные сообщения с парами: после полуночи «Завтра»
+    #    превращается в «Сегодня» (заодно подтягиваются ночные изменения),
+    #    а сообщения за прошедшие дни удаляются, чтобы не засорять чат.
+    today = now.date().isoformat()
+    kept = []
+    for sent in state.get("day_messages", []):
+        if sent["date"] < today:
+            delete(sent["emoji_id"])
+            delete(sent["id"])
+            continue
+        if sent["date"] == today and sent["word"] == "Завтра":
+            big_emoji, text = day_message(now.date(), my_lessons(new, now.date()), "Сегодня")
+            edit(sent["id"], text)
+            if big_emoji != sent["emoji"]:
+                edit(sent["emoji_id"], big_emoji)
+            sent.update(word="Сегодня", emoji=big_emoji)
+        kept.append(sent)
+    state["day_messages"] = kept
 
     # 3. Пары на день: вечером на завтра, а если вечер пропущен, то утром на сегодня
     evening = now.hour >= EVENING_HOUR
@@ -309,13 +328,13 @@ def main(now=None):
     if state.get("sent_for", "") < day.isoformat():
         lessons = my_lessons(new, day)
         day_before = my_lessons(new, day - timedelta(days=1))
-        if lessons or day_before or not state:  # в каникулы не пишем каждый день «полный чилл»
+        if lessons or day_before or first_run:  # в каникулы не пишем каждый день «полный чилл»
             word = "Завтра" if evening else "Сегодня"
             big_emoji, text = day_message(day, lessons, word)
             emoji_id = send([big_emoji])[0]
             message_id = send([text])[0]
-            state["day_message"] = {"date": day.isoformat(), "word": word, "id": message_id,
-                                    "emoji": big_emoji, "emoji_id": emoji_id}
+            state["day_messages"].append({"date": day.isoformat(), "word": word, "id": message_id,
+                                          "emoji": big_emoji, "emoji_id": emoji_id})
         state["sent_for"] = day.isoformat()
 
     state["lessons"] = new
