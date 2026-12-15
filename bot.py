@@ -109,7 +109,14 @@ def fetch(url):
 
 
 def download(group_id, number):
-    text = fetch(f"{SITE}?icalendar&oid={group_id}&cod={urllib.parse.quote(number)}")
+    """Текст iCal или "", если у группы на сайте сейчас нет ни одной пары
+    (тогда сайт отвечает 404)."""
+    try:
+        text = fetch(f"{SITE}?icalendar&oid={group_id}&cod={urllib.parse.quote(number)}")
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return ""
+        raise
     if not text.startswith("BEGIN:VCALENDAR"):
         raise RuntimeError("Сайт вернул не расписание (возможно, он сейчас недоступен)")
     return text
@@ -490,11 +497,16 @@ def serve(sub, number, chat, old, new, now):
         return [x for x in new if is_mine(x, number, mapping) and when(x).date() == day]
 
     if first_run and not sub["owner"]:
-        send(chat_id, [f"👋 Привет! Теперь сюда будет приходить расписание группы <b>{html.escape(number)}</b>: "
-                       "вечером пары на завтра и сообщения, если что-то поменяется."])
+        greeting = (f"👋 Привет! Теперь сюда будет приходить расписание группы <b>{html.escape(number)}</b>: "
+                    "вечером пары на завтра и сообщения, если что-то поменяется.")
+        if not new:
+            greeting += ("\n\nСейчас на сайте САФУ у твоей группы нет ни одной пары. "
+                         "Как только расписание появится, я начну его присылать.")
+        send(chat_id, [greeting])
 
-    # 1. Изменения. Уведомление удалим, когда пройдёт последний из его дней
-    changes = [] if first_run else find_changes(old, new, now, lambda x: is_mine(x, number, mapping))
+    # 1. Изменения. Уведомление удалим, когда пройдёт последний из его дней.
+    #    Если раньше расписания не было совсем, «добавленные» пары не перечисляем.
+    changes = [] if first_run or not old else find_changes(old, new, now, lambda x: is_mine(x, number, mapping))
     if changes:
         ids = send(chat_id, ["⚠️ <b>Изменения в расписании</b>"] + [text for _, text in changes])
         chat.setdefault("notices", []).append(
@@ -536,7 +548,8 @@ def serve(sub, number, chat, old, new, now):
     day = now.date() + timedelta(days=1 if evening else 0)
     if chat.get("sent_for", "") < day.isoformat():
         lessons = lessons_on(day)
-        if lessons or lessons_on(day - timedelta(days=1)) or first_run:  # в каникулы не пишем каждый день «полный чилл»
+        # в каникулы не пишем каждый день «полный чилл», а без расписания вообще молчим
+        if new and (lessons or lessons_on(day - timedelta(days=1)) or first_run):
             word = "Завтра" if evening else "Сегодня"
             big_emoji, text = day_message(day, lessons, word)
             emoji_id = send(chat_id, [big_emoji])[0]
@@ -573,11 +586,17 @@ def main(now=None):
                 raise RuntimeError("сайт вернул пустое расписание, похоже на сбой")
         except Exception as error:
             print(f"Группа {spec}: {error}")
-            if isinstance(error, ConfigProblem):
-                warnings.append(str(error))
             if owners_group:
                 failures.append(f"группа {spec}: {error}")
+            elif isinstance(error, ConfigProblem):
+                warnings.append(str(error))
+            else:
+                warnings.append(f"Не получилось скачать расписание группы {spec}: {error}")
             continue
+        if not new and not old and not owners_group:
+            warnings.append(f"У группы {spec} на сайте САФУ сейчас нет ни одной пары. "
+                            "Проверь номер группы; если он верный, бот начнёт присылать "
+                            "расписание, когда оно появится на сайте.")
 
         for sub in members:
             key = chat_key(sub["chat_id"])
