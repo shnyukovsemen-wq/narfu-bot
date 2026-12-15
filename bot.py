@@ -141,9 +141,9 @@ def send(blocks):
     messages.append(current)
     for text in messages:
         data = urllib.parse.urlencode({
-            "chat_id": os.environ["CHAT_ID"], "text": text, "parse_mode": "HTML",
+            "chat_id": os.environ["CHAT_ID"].strip(), "text": text, "parse_mode": "HTML",
         }).encode()
-        url = f"https://api.telegram.org/bot{os.environ['BOT_TOKEN']}/sendMessage"
+        url = f"https://api.telegram.org/bot{os.environ['BOT_TOKEN'].strip()}/sendMessage"
         try:
             urllib.request.urlopen(url, data, timeout=60).close()
         except urllib.error.HTTPError as error:
