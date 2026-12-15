@@ -13,7 +13,7 @@ concurrency: bot
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
 
@@ -21,9 +21,11 @@ jobs:
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHAT_ID: ${{ secrets.CHAT_ID }}
+          SUBSCRIBERS: ${{ secrets.SUBSCRIBERS }}   # друзья, по строке на человека
         run: python3 bot.py
 
       - name: Запомнить расписание
+        if: ${{ !cancelled() }}     # сохраняем, даже если у кого-то не получилось
         run: |
           git config user.name "schedule-bot"
           git config user.email "schedule-bot@users.noreply.github.com"
